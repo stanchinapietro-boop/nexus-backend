@@ -2,7 +2,7 @@
 import json
 from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from .db import get_db
@@ -19,10 +19,12 @@ ProfileId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9-]{1,36}$")]
 Entry = Annotated[str, StringConstraints(max_length=160)]
 Order = Annotated[list[Entry], Field(max_length=128)]
 Theme = Literal["dark", "midnight", "aurora", "cyberpunk", "matrix", "titanium", "ocean", "minimal", "light", "oled"]
+WidgetSizes = Annotated[dict[Annotated[str,StringConstraints(pattern=r"^[a-z]+(~[1-9][0-9]{0,2})?$",max_length=40)],
+                             Literal["1x1","2x1","2x2","4x1","full"]], Field(max_length=128)]
 
 
 Hex = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
-Colors = dict[Literal["ink", "panel", "raised", "line", "text", "mute", "sidebar"], Hex]
+Colors = dict[Literal["ink", "panel", "raised", "line", "text", "mute", "sidebar", "secondary", "success", "warning", "error", "info"], Hex]
 
 
 class SavedTheme(BaseModel):
@@ -33,7 +35,49 @@ class SavedTheme(BaseModel):
     colors: Colors
 
 
+class Visual(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    font: Literal["system", "sans", "serif", "mono"] = "system"
+    headings: Literal["inherit", "sans", "serif", "mono"] = "inherit"
+    scale: Literal["small", "normal", "large", "largest"] = "normal"
+    radius: Literal["sharp", "small", "medium", "large", "round"] = "medium"
+    cards: Literal["solid", "glass", "transparent", "elevated", "minimal"] = "solid"
+    background: Literal["solid", "glow", "gradient", "animated"] = "glow"
+    sidebar: Literal["narrow", "standard", "wide", "widest"] = "standard"
+    motion: Literal["off", "reduced", "subtle", "normal", "cinematic"] = "normal"
+
+
+class PageSection(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: Literal["module","history","assistant"]
+    wide: bool
+    visible: bool
+
+
+def distinct_sections(rows: list[PageSection]) -> list[PageSection]:
+    if len({row.id for row in rows}) != len(rows):
+        raise ValueError("duplicate section")
+    return rows
+
+
+Sections = Annotated[list[PageSection], Field(min_length=3,max_length=3), AfterValidator(distinct_sections)]
+PageLayouts = Annotated[dict[Annotated[str,StringConstraints(pattern=r"^/[a-z-]{1,32}$")], Sections], Field(max_length=32)]
+
+
+class NavStyle(BaseModel):
+    model_config = ConfigDict(extra="forbid",strict=True)
+    label: Annotated[str,Field(max_length=60)]
+    group: Annotated[str,Field(max_length=40)]
+    icon: Literal["default","star","book","time","folder","ai","activity"]
+
+
+Navigation = Annotated[dict[Annotated[str,StringConstraints(pattern=r"^/[a-z-]{0,32}$")], NavStyle], Field(max_length=32)]
+
+
 class Appearance(BaseModel):
+    navigation: Navigation = Field(default_factory=dict)
+    pageLayouts: PageLayouts = Field(default_factory=dict)
+    visual: Visual = Field(default_factory=Visual)
     colors: Colors = Field(default_factory=dict)
     model_config = ConfigDict(extra="forbid", strict=True)
     theme: Theme
@@ -45,6 +89,7 @@ class Appearance(BaseModel):
     dashboardOrder: Order
     dashboardHidden: Order
     dashboardWide: Order
+    dashboardSizes: WidgetSizes = Field(default_factory=dict)
     density: Literal["standard", "compact"]
 
 
@@ -56,6 +101,11 @@ class Profile(BaseModel):
 
 
 profiles_adapter = TypeAdapter(Annotated[list[Profile], Field(min_length=1, max_length=24)])
+class InterfaceProfile(Profile):
+    workspaceId: ProfileId
+
+
+interface_adapter = TypeAdapter(Annotated[list[InterfaceProfile],Field(max_length=12)])
 theme_adapter = TypeAdapter(Theme)
 
 class PreferenceChange(BaseModel):
@@ -65,10 +115,26 @@ class PreferenceChange(BaseModel):
 @router.patch("/preferences")
 def preferences(body: PreferenceChange, db: Session = Depends(get_db)):
     allowed = set("savedThemes colors profiles activeProfile theme badges quietFrom quietTo accent hiddenTabs hiddenWidgets compactSidebar favoritePaths navOrder recentCommands dashboardOrder dashboardHidden dashboardWide density timeZone clock dateFormat tasksView tasksUrgency".split())
-    patch=json.dumps(body.patch,allow_nan=False)
-    if not body.patch or set(body.patch)-allowed or len(patch) > (128000 if "profiles" in body.patch else 16000):
+    patch=json.dumps(body.patch,allow_nan=False,ensure_ascii=False,separators=(",",":"))
+    allowed.update(("visual", "recentColors", "dashboardSizes", "pageLayouts", "navigation", "interfaceProfiles"))
+    limit = 512000 if {"profiles","interfaceProfiles"} & body.patch.keys() else 16000
+    if not body.patch or set(body.patch)-allowed or len(patch.encode("utf-8")) > limit:
         raise HTTPException(422,"Preferenze non valide")
     try:
+        if "interfaceProfiles" in body.patch:
+            snapshots = interface_adapter.validate_python(body.patch["interfaceProfiles"])
+            if len({p.id for p in snapshots}) != len(snapshots):
+                raise ValueError("duplicate interface profile")
+        if "visual" in body.patch:
+            Visual.model_validate(body.patch["visual"])
+        if "dashboardSizes" in body.patch:
+            TypeAdapter(WidgetSizes).validate_python(body.patch["dashboardSizes"])
+        if "pageLayouts" in body.patch:
+            TypeAdapter(PageLayouts).validate_python(body.patch["pageLayouts"])
+        if "navigation" in body.patch:
+            TypeAdapter(Navigation).validate_python(body.patch["navigation"])
+        if "recentColors" in body.patch:
+            TypeAdapter(Annotated[list[Hex], Field(max_length=8)]).validate_python(body.patch["recentColors"])
         if "colors" in body.patch:
             TypeAdapter(Colors).validate_python(body.patch["colors"])
         if "savedThemes" in body.patch:
