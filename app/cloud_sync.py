@@ -60,12 +60,26 @@ class Visual(BaseModel):
     motion: Literal["off", "reduced", "subtle", "normal", "cinematic"] = "normal"
 
 
+    monoFont: Literal["jetbrains","consolas","system"] = "jetbrains"
+    sidebarOpacity: Literal["solid","soft","clear"] = "solid"
+    sidebarBlur: Literal["none","soft","strong"] = "none"
+    wallpaperBlur: Literal["none","soft","strong"] = "none"
+    sidebarContent: Literal["both","labels","icons"] = "both"
+    speed: Literal["fast","standard","slow"] = "standard"
+    hoverEffect: Literal["on","off"] = "on"
+    cardMotion: Literal["on","off"] = "off"
+    pageMotion: Literal["on","off"] = "on"
+    backgroundMotion: Literal["on","off"] = "on"
+    aiMotion: Literal["on","off"] = "on"
+    particles: Literal["on","off"] = "on"
+    loadingMotion: Literal["on","off"] = "on"
+
     wallpaper: Annotated[str, StringConstraints(max_length=10000, pattern=r"^data:image/webp;base64,UklGR[A-Za-z0-9+/]+={0,2}$")] | None = None
 
 
 class PageSection(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    id: Literal["module","history","assistant"]
+    id: Literal["module","history","assistant","goals","habits","health"]
     wide: bool
     visible: bool
 
@@ -76,8 +90,14 @@ def distinct_sections(rows: list[PageSection]) -> list[PageSection]:
     return rows
 
 
-Sections = Annotated[list[PageSection], Field(min_length=3,max_length=3), AfterValidator(distinct_sections)]
-PageLayouts = Annotated[dict[Annotated[str,StringConstraints(pattern=r"^/[a-z-]{1,32}$")], Sections], Field(max_length=32)]
+def page_sections(rows: list[PageSection]) -> list[PageSection]:
+    if not {"module","history","assistant"} <= {row.id for row in rows}:
+        raise ValueError("missing core page section")
+    return distinct_sections(rows)
+
+
+Sections = Annotated[list[PageSection], Field(min_length=3,max_length=6), AfterValidator(page_sections)]
+PageLayouts = Annotated[dict[Annotated[str,StringConstraints(pattern=r"^/[a-z-]{1,32}(/[a-z0-9-]{1,32})?$")], Sections], Field(max_length=128)]
 
 
 CardKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,39}$")]
@@ -119,7 +139,7 @@ class Appearance(BaseModel):
     dashboardWide: Order
     dashboardSizes: WidgetSizes = Field(default_factory=dict)
     widgetSettings: WidgetSettings = Field(default_factory=dict)
-    density: Literal["standard", "compact"]
+    density: Literal["standard", "compact", "comfortable"]
 
 
 class Profile(BaseModel):
@@ -164,6 +184,8 @@ def preferences(body: PreferenceChange, db: Session = Depends(get_db)):
             snapshots = interface_adapter.validate_python(body.patch["interfaceProfiles"])
             if len({p.id for p in snapshots}) != len(snapshots):
                 raise ValueError("duplicate interface profile")
+        if "density" in body.patch and body.patch["density"] not in ("standard","compact","comfortable"):
+            raise ValueError("unknown density")
         if "visual" in body.patch:
             Visual.model_validate(body.patch["visual"])
         if "dashboardSizes" in body.patch:

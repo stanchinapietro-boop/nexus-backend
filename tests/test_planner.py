@@ -223,3 +223,16 @@ def test_project_board_moves_only_status_and_rejects_stale_move(planner_client):
     assert moved.json()["milestone"] == "Consegna" and moved.json()["progress"] == 45
     assert c.patch(path, json={"expected":"idea", "status":"paused"}).status_code == 409
     assert c.patch(path, json={"expected":"active", "status":"completed"}).json()["progress"] == 100
+
+
+def test_graph_resolves_note_references_and_omits_missing_records(planner_client):
+    c, _ = planner_client
+    target = c.post("/api/notes", json={"title":"Verbale", "content":""}).json()
+    project = c.post("/api/projects", json={"title":"Prototipo"}).json()
+    refs = f"[[nota:{target['id']}]] [[progetto:{project['id']}]] [[nota:987654321]] [[nota:{target['id']}]]"
+    c.post("/api/notes", json={"title":"Sintesi", "content":refs})
+    page = c.get("/api/graph", params={"relation":"note-links"}).json()
+    assert sorted(e["destination"]["title"] for e in page["connections"]) == ["Prototipo","Verbale"]
+    filtered = c.get("/api/graph", params={"relation":"note-links","q":"verbale"}).json()
+    assert len(filtered["connections"]) == 1
+    assert filtered["connections"][0]["destination"]["path"] == f"/knowledge?nota={target['id']}"
