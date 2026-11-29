@@ -1,10 +1,11 @@
 """Single-owner calendar reminders. Dispatch runs in PostgreSQL, independently of HTTP."""
 import os
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import text
+from sqlalchemy import select, text
+from .events import PersonalEvent
 from sqlalchemy.orm import Session
 
 from .db import get_db
@@ -53,6 +54,23 @@ def overview(db: Session = Depends(get_db)):
         FROM public.nexus_reminder_runs ORDER BY checked_at DESC, event_id DESC LIMIT 50
     """)).mappings()
     return Overview(available=True, rule=read_rule(db), runs=[Run(**row) for row in runs])
+
+
+class Match(BaseModel):
+    id: int
+    title: str
+    starts_at: datetime
+
+
+@router.get("/calendar-reminder/matches", response_model=list[Match])
+def preview_matches(lead_minutes: int = Query(ge=5, le=1440), category: str = Query(default="", max_length=30),
+                    db: Session = Depends(get_db)):
+    now = datetime.now(timezone.utc)
+    query = select(PersonalEvent.id, PersonalEvent.title, PersonalEvent.starts_at).where(
+        PersonalEvent.starts_at.between(now, now + timedelta(minutes=lead_minutes)))
+    if category.strip():
+        query = query.where(PersonalEvent.category == category.strip())
+    return list(db.execute(query.order_by(PersonalEvent.starts_at, PersonalEvent.id).limit(50)).mappings())
 
 
 @router.put("/calendar-reminder", response_model=Reminder)

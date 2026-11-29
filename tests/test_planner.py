@@ -63,6 +63,54 @@ def test_volley_metrics_require_opt_in_and_count_each_observation_once(planner_c
     assert c.get(f"/api/life/volley/{another}/metrics").status_code == 404
 
 
+def test_release_analysis_rules_and_model_catalog(planner_client, monkeypatch):
+    import httpx
+    from datetime import datetime, timedelta, timezone
+    client, _ = planner_client
+    base = "/api/life/volley"
+    query = base + "/analysis?end=2026-11-28&days=7"
+    monkeypatch.delenv("NEXUS_VOLLEY_METRICS", raising=False)
+    assert client.get(query).status_code == 404
+    monkeypatch.setenv("NEXUS_VOLLEY_METRICS", "1")
+    assert client.get(query).json() == []
+    for day, attempts, wins in [("2026-11-15", 10, 4), ("2026-11-21", 20, 10),
+                                ("2026-11-22", 10, 8), ("2026-11-28", 2, 1), ("2026-11-29", 1, 0)]:
+        workout = client.post("/api/life/workouts", json={"name":"Sessione", "day":day,"sport":"Volley"}).json()
+        assert client.post(f"{base}/{workout['id']}/metrics", json={"id":str(uuid4()),"skill":"serve",
+                           "attempts":attempts,"successful":wins}).is_success
+    assert client.get(query).json() == [
+        dict(skill="serve", attempts=30, successful=14, sessions=2, current=False),
+        dict(skill="serve", attempts=12, successful=9, sessions=2, current=True)]
+    now = datetime.now(timezone.utc)
+    for minutes,category in [(2,"sport"),(15,"sport"),(4,"scuola")]:
+        assert client.post("/api/life/events",json={"title":f"E{minutes}","category":category,
+                           "starts_at":(now+timedelta(minutes=minutes)).isoformat()}).is_success
+    path="/api/automations/calendar-reminder/matches"
+    assert [m["title"] for m in client.get(path,params={"lead_minutes":10,"category":"sport"}).json()]==["E2"]
+    assert client.get(path,params={"lead_minutes":0}).status_code==422
+    assert client.get("/api/automations").json()["runs"]==[]
+    monkeypatch.delenv("NEXUS_AI_MODEL",raising=False)
+    assert client.get("/api/planner/assistant/connection").status_code==503
+    monkeypatch.setenv("NEXUS_AI_MODEL","nexus-test")
+    monkeypatch.setenv("NEXUS_AI_BASE_URL","https://provider.invalid/v1")
+    monkeypatch.setenv("NEXUS_AI_TOKEN","test-only")
+    async def catalog(self,url,headers):
+        assert url=="https://provider.invalid/v1/models" and headers=={"Authorization":"Bearer test-only"}
+        return httpx.Response(200,json={"data":[{"id":"nexus-test"}]},request=httpx.Request("GET",url))
+    monkeypatch.setattr(httpx.AsyncClient,"get",catalog)
+    assert client.get("/api/planner/assistant/connection").json()=={"listed":True}
+    monkeypatch.setenv("NEXUS_AI_MODEL","missing")
+    assert client.get("/api/planner/assistant/connection").json()=={"listed":False}
+
+
+def test_layout_bounds(planner_client):
+    client, _ = planner_client
+    for bad in [{"dashboardSizes":{"notes":"grid:13:120"}}, {"dashboardSizes":{"notes":"grid:1:111"}},
+                {"visual":{"wallpaper":"https://example.invalid/photo"}}, {"cardLayouts":{"analytics":[
+                        {"id":"one","wide":True,"visible":False}]*2}}]:
+        assert client.patch("/api/sync/preferences",json={"version":0,"patch":bad}).status_code==422
+
+
 def test_dependencies_reject_cycles_and_lost_updates(planner_client):
     c, _ = planner_client
     def put(key, dependencies, version=0):
@@ -164,3 +212,14 @@ def test_invalid_ai_endpoint_is_unconfigured(planner_client, monkeypatch, url):
     monkeypatch.setenv("NEXUS_AI_BASE_URL", url)
     monkeypatch.setenv("NEXUS_AI_MODEL", "test-model")
     assert planner_client[0].get("/api/planner/assistant/status").json() == {"configured": False}
+
+
+def test_project_board_moves_only_status_and_rejects_stale_move(planner_client):
+    c, _ = planner_client
+    project = c.post("/api/projects", json={"title":"Prova", "milestone":"Consegna", "progress":45}).json()
+    path = f"/api/projects/{project['id']}/status"
+    moved = c.patch(path, json={"expected":"idea", "status":"active"})
+    assert moved.status_code == 200
+    assert moved.json()["milestone"] == "Consegna" and moved.json()["progress"] == 45
+    assert c.patch(path, json={"expected":"idea", "status":"paused"}).status_code == 409
+    assert c.patch(path, json={"expected":"active", "status":"completed"}).json()["progress"] == 100

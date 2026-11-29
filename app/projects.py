@@ -82,6 +82,26 @@ def edit_project(project_id: int, data: ProjectIn, db: Session = Depends(get_db)
     return project
 
 
+class StatusChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected: State
+    status: State
+
+
+@router.patch("/{project_id}/status", response_model=ProjectOut)
+def move_project(project_id: int, change: StatusChange, db: Session = Depends(get_db)):
+    project = db.scalar(select(Project).where(Project.id == project_id).with_for_update())
+    if project is None:
+        raise HTTPException(404, "Progetto non trovato")
+    if project.status != change.expected:
+        raise HTTPException(409, "Il progetto è cambiato. Ricarica la bacheca.")
+    project.status = change.status
+    if change.status == "completed":
+        project.progress = 100
+    db.commit()
+    return project
+
+
 @router.delete("/{project_id}", status_code=204)
 def delete_project(project_id: int, db: Session = Depends(get_db)):
     project = db.get(Project, project_id)

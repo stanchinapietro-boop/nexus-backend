@@ -1,9 +1,10 @@
 """Authenticated, opt-in recording of observed volleyball skills."""
 import os
+from datetime import date, timedelta
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import ForeignKey, String, Uuid, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -53,6 +54,28 @@ def enabled():
 @router.get("/capabilities")
 def capabilities():
     return {"metrics": enabled()}
+
+
+class PeriodTotal(Total):
+    sessions: int
+    current: bool
+
+
+@router.get("/analysis", response_model=list[PeriodTotal])
+def analysis(end: date, days: int = Query(default=30, ge=1, le=365), db: Session = Depends(get_db)):
+    if not enabled():
+        raise HTTPException(404, "Metriche disattivate")
+    if (end - date.min).days < 2 * days - 1:
+        raise HTTPException(422, "Intervallo non valido")
+    start = end - timedelta(days=days-1)
+    current = (Workout.day >= start).label("current")
+    rows = db.execute(select(Sample.skill, current, func.count(func.distinct(Workout.id)).label("sessions"),
+                             func.sum(Sample.attempts).label("attempts"), func.sum(Sample.successful).label("successful"))
+                      .join(Workout, Workout.id == Sample.workout_id)
+                      .where(Workout.day.between(start-timedelta(days=days), end),
+                             func.lower(func.trim(Workout.sport)).in_(("volley","volleyball","pallavolo","beach volley")))
+                      .group_by(Sample.skill, current).order_by(Sample.skill, current))
+    return list(rows.mappings())
 
 
 def session_workout(workout_id: int, db: Session = Depends(get_db)):

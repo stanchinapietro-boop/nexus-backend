@@ -468,6 +468,27 @@ def assistant_status():
     return {"configured": all(assistant_configuration())}
 
 
+@router.get("/assistant/connection")
+async def assistant_connection():
+    """Inspect the configured model catalog without sending private context or generating tokens."""
+    import httpx
+    url, model = assistant_configuration()
+    if not url or not model:
+        raise HTTPException(503, "Provider AI da configurare.")
+    token = os.environ.get("NEXUS_AI_TOKEN")
+    headers = {"Authorization": "Bearer " + token} if token else {}
+    try:
+        async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
+            response = await client.get(url + "/models", headers=headers)
+            response.raise_for_status()
+            models = response.json()["data"]
+            if not isinstance(models, list):
+                raise ValueError()
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        raise HTTPException(502, "Catalogo modelli non accessibile. Verifica endpoint e autorizzazione del provider.") from None
+    return {"listed": any(isinstance(row, dict) and row.get("id") == model for row in models)}
+
+
 @router.post("/assistant")
 async def assistant(body: Advice):
     import httpx

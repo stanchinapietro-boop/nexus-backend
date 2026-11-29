@@ -20,11 +20,24 @@ Entry = Annotated[str, StringConstraints(max_length=160)]
 Order = Annotated[list[Entry], Field(max_length=128)]
 Theme = Literal["dark", "midnight", "aurora", "cyberpunk", "matrix", "titanium", "ocean", "minimal", "light", "oled"]
 WidgetSizes = Annotated[dict[Annotated[str,StringConstraints(pattern=r"^[a-z]+(~[1-9][0-9]{0,2})?$",max_length=40)],
-                             Literal["1x1","2x1","2x2","4x1","full"]], Field(max_length=128)]
+                             Literal["1x1","2x1","2x2","4x1","full"] | Annotated[str, StringConstraints(pattern=r"^grid:([1-9]|1[0-2]):(11[2-9]|1[2-9][0-9]|[2-9][0-9]{2}|1[01][0-9]{2}|1200)$")]], Field(max_length=128)]
 
 
 Hex = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
 Colors = dict[Literal["ink", "panel", "raised", "line", "text", "mute", "sidebar", "secondary", "success", "warning", "error", "info"], Hex]
+
+
+class WidgetOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    title: Annotated[str, StringConstraints(max_length=80)] = ""
+    color: Hex = "#64d8e6"
+    query: Annotated[str, StringConstraints(max_length=100)] = ""
+    order: Literal["source", "title", "reverse"] = "source"
+    limit: int = Field(default=5, ge=1, le=50)
+
+
+WidgetSettings = Annotated[dict[Annotated[str, StringConstraints(pattern=r"^[a-z]+(~[1-9][0-9]{0,2})?$",max_length=40)],
+                                WidgetOptions], Field(max_length=128)]
 
 
 class SavedTheme(BaseModel):
@@ -37,14 +50,17 @@ class SavedTheme(BaseModel):
 
 class Visual(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    font: Literal["system", "sans", "serif", "mono"] = "system"
+    font: Literal["inter", "system", "sans", "serif", "mono"] = "inter"
     headings: Literal["inherit", "sans", "serif", "mono"] = "inherit"
     scale: Literal["small", "normal", "large", "largest"] = "normal"
     radius: Literal["sharp", "small", "medium", "large", "round"] = "medium"
     cards: Literal["solid", "glass", "transparent", "elevated", "minimal"] = "solid"
     background: Literal["solid", "glow", "gradient", "animated"] = "glow"
-    sidebar: Literal["narrow", "standard", "wide", "widest"] = "standard"
+    sidebar: Literal["narrow", "standard", "reference", "wide", "widest"] = "reference"
     motion: Literal["off", "reduced", "subtle", "normal", "cinematic"] = "normal"
+
+
+    wallpaper: Annotated[str, StringConstraints(max_length=10000, pattern=r"^data:image/webp;base64,UklGR[A-Za-z0-9+/]+={0,2}$")] | None = None
 
 
 class PageSection(BaseModel):
@@ -64,6 +80,17 @@ Sections = Annotated[list[PageSection], Field(min_length=3,max_length=3), AfterV
 PageLayouts = Annotated[dict[Annotated[str,StringConstraints(pattern=r"^/[a-z-]{1,32}$")], Sections], Field(max_length=32)]
 
 
+CardKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,39}$")]
+
+
+class CardPlacement(PageSection):
+    id: CardKey
+
+
+CardLayouts = Annotated[dict[CardKey, Annotated[list[CardPlacement], Field(max_length=32),
+                                               AfterValidator(distinct_sections)]], Field(max_length=32)]
+
+
 class NavStyle(BaseModel):
     model_config = ConfigDict(extra="forbid",strict=True)
     label: Annotated[str,Field(max_length=60)]
@@ -76,6 +103,7 @@ Navigation = Annotated[dict[Annotated[str,StringConstraints(pattern=r"^/[a-z-]{0
 
 class Appearance(BaseModel):
     navigation: Navigation = Field(default_factory=dict)
+    cardLayouts: CardLayouts = Field(default_factory=dict)
     pageLayouts: PageLayouts = Field(default_factory=dict)
     visual: Visual = Field(default_factory=Visual)
     colors: Colors = Field(default_factory=dict)
@@ -90,6 +118,7 @@ class Appearance(BaseModel):
     dashboardHidden: Order
     dashboardWide: Order
     dashboardSizes: WidgetSizes = Field(default_factory=dict)
+    widgetSettings: WidgetSettings = Field(default_factory=dict)
     density: Literal["standard", "compact"]
 
 
@@ -108,6 +137,13 @@ class InterfaceProfile(Profile):
 interface_adapter = TypeAdapter(Annotated[list[InterfaceProfile],Field(max_length=12)])
 theme_adapter = TypeAdapter(Theme)
 
+class ReminderTemplate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    name: Annotated[str, StringConstraints(strip_whitespace=True,min_length=1,max_length=60)]
+    category: Annotated[str, StringConstraints(max_length=30)]
+    lead_minutes: int = Field(ge=5,le=1440)
+
+
 class PreferenceChange(BaseModel):
     version: int = Field(ge=0)
     patch: dict
@@ -117,10 +153,13 @@ def preferences(body: PreferenceChange, db: Session = Depends(get_db)):
     allowed = set("savedThemes colors profiles activeProfile theme badges quietFrom quietTo accent hiddenTabs hiddenWidgets compactSidebar favoritePaths navOrder recentCommands dashboardOrder dashboardHidden dashboardWide density timeZone clock dateFormat tasksView tasksUrgency".split())
     patch=json.dumps(body.patch,allow_nan=False,ensure_ascii=False,separators=(",",":"))
     allowed.update(("visual", "recentColors", "dashboardSizes", "pageLayouts", "navigation", "interfaceProfiles"))
-    limit = 512000 if {"profiles","interfaceProfiles"} & body.patch.keys() else 16000
+    allowed.update(("cardLayouts","reminderTemplates","widgetSettings"))
+    limit = 512000 if {"profiles","interfaceProfiles","cardLayouts","widgetSettings"} & body.patch.keys() else 16000
     if not body.patch or set(body.patch)-allowed or len(patch.encode("utf-8")) > limit:
         raise HTTPException(422,"Preferenze non valide")
     try:
+        if "widgetSettings" in body.patch:
+            TypeAdapter(WidgetSettings).validate_python(body.patch["widgetSettings"])
         if "interfaceProfiles" in body.patch:
             snapshots = interface_adapter.validate_python(body.patch["interfaceProfiles"])
             if len({p.id for p in snapshots}) != len(snapshots):
@@ -131,6 +170,12 @@ def preferences(body: PreferenceChange, db: Session = Depends(get_db)):
             TypeAdapter(WidgetSizes).validate_python(body.patch["dashboardSizes"])
         if "pageLayouts" in body.patch:
             TypeAdapter(PageLayouts).validate_python(body.patch["pageLayouts"])
+        if "reminderTemplates" in body.patch:
+            templates = TypeAdapter(Annotated[list[ReminderTemplate],Field(max_length=24)]).validate_python(body.patch["reminderTemplates"])
+            if len({t.name for t in templates}) != len(templates):
+                raise ValueError("duplicate reminder template")
+        if "cardLayouts" in body.patch:
+            TypeAdapter(CardLayouts).validate_python(body.patch["cardLayouts"])
         if "navigation" in body.patch:
             TypeAdapter(Navigation).validate_python(body.patch["navigation"])
         if "recentColors" in body.patch:
