@@ -105,7 +105,7 @@ def test_release_analysis_rules_and_model_catalog(planner_client, monkeypatch):
 
 def test_layout_bounds(planner_client):
     client, _ = planner_client
-    for bad in [{"dashboardSizes":{"notes":"grid:13:120"}}, {"dashboardSizes":{"notes":"grid:1:111"}},
+    for bad in [{"quickActions":["new-note","new-note"]},{"quickActions":["other"]},{"widgetSettings":{"chart":{"refreshSeconds":1}}}, {"widgetSettings":{"chart":{"chartStyle":"other"}}}, {"dashboardSizes":{"notes":"grid:13:120"}}, {"dashboardSizes":{"notes":"grid:1:111"}},
                 {"visual":{"wallpaper":"https://example.invalid/photo"}}, {"cardLayouts":{"analytics":[
                         {"id":"one","wide":True,"visible":False}]*2}}]:
         assert client.patch("/api/sync/preferences",json={"version":0,"patch":bad}).status_code==422
@@ -203,6 +203,11 @@ def test_analytics_preserves_local_dates_at_dst_boundary(planner_client):
                                "notes":2, "events":0, "study":0, "workouts":0, "projects_due":0,
                                "projects_completed":0, "transactions":0, "income_cents":0, "expense_cents":0}
     assert data["previous"]["notes"] == 1
+    daily = c.get("/api/analytics/daily", params=params | {"source":"notes"}).json()
+    assert len(daily) == 7 and sum(point["count"] for point in daily) == 2
+    assert daily[0] == {"day":"2026-03-23", "count":1} and daily[-1] == {"day":"2026-03-29", "count":1}
+    assert c.get("/api/analytics/daily", params=params | {"source":"projects","days":30}).status_code == 200
+    assert c.get("/api/analytics/daily", params=params | {"source":"other"}).status_code == 422
     for override in ({"days":9}, {"zone":"Atlantis/Invalid"}, {"end":"9999-12-31"}):
         assert c.get("/api/analytics", params=params | override).status_code == 422
 

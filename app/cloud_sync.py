@@ -34,6 +34,10 @@ class WidgetOptions(BaseModel):
     query: Annotated[str, StringConstraints(max_length=100)] = ""
     order: Literal["source", "title", "reverse"] = "source"
     limit: int = Field(default=5, ge=1, le=50)
+    dataSource: Literal["notes", "events", "projects"] = "notes"
+    chartStyle: Literal["bars", "line", "table"] = "bars"
+    chartDays: Literal[7, 14, 30] = 7
+    refreshSeconds: Literal[0, 60, 300, 900] = 0
 
 
 WidgetSettings = Annotated[dict[Annotated[str, StringConstraints(pattern=r"^[a-z]+(~[1-9][0-9]{0,2})?$",max_length=40)],
@@ -121,7 +125,21 @@ class NavStyle(BaseModel):
 Navigation = Annotated[dict[Annotated[str,StringConstraints(pattern=r"^/[a-z-]{0,32}$")], NavStyle], Field(max_length=32)]
 
 
+QuickAction = Literal["plan-day","plan-week","plan-focus","plan-matrix","plan-goal","plan-habit","new-project",
+                      "new-event","new-task","new-note","new-transaction"]
+
+
+def unique_actions(actions):
+    if len(set(actions)) != len(actions):
+        raise ValueError("Azioni rapide duplicate")
+    return actions
+
+
+QuickActions = Annotated[list[QuickAction], Field(max_length=11), AfterValidator(unique_actions)]
+
+
 class Appearance(BaseModel):
+    quickActions: QuickActions = Field(default_factory=list)
     navigation: Navigation = Field(default_factory=dict)
     cardLayouts: CardLayouts = Field(default_factory=dict)
     pageLayouts: PageLayouts = Field(default_factory=dict)
@@ -173,11 +191,13 @@ def preferences(body: PreferenceChange, db: Session = Depends(get_db)):
     allowed = set("savedThemes colors profiles activeProfile theme badges quietFrom quietTo accent hiddenTabs hiddenWidgets compactSidebar favoritePaths navOrder recentCommands dashboardOrder dashboardHidden dashboardWide density timeZone clock dateFormat tasksView tasksUrgency".split())
     patch=json.dumps(body.patch,allow_nan=False,ensure_ascii=False,separators=(",",":"))
     allowed.update(("visual", "recentColors", "dashboardSizes", "pageLayouts", "navigation", "interfaceProfiles"))
-    allowed.update(("cardLayouts","reminderTemplates","widgetSettings"))
+    allowed.update(("cardLayouts","reminderTemplates","widgetSettings","quickActions"))
     limit = 512000 if {"profiles","interfaceProfiles","cardLayouts","widgetSettings"} & body.patch.keys() else 16000
     if not body.patch or set(body.patch)-allowed or len(patch.encode("utf-8")) > limit:
         raise HTTPException(422,"Preferenze non valide")
     try:
+        if "quickActions" in body.patch:
+            TypeAdapter(QuickActions).validate_python(body.patch["quickActions"])
         if "widgetSettings" in body.patch:
             TypeAdapter(WidgetSettings).validate_python(body.patch["widgetSettings"])
         if "interfaceProfiles" in body.patch:

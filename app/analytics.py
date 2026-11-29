@@ -1,11 +1,12 @@
 """Read-only comparisons for the authenticated NEXUS workspace."""
 from datetime import date, datetime, time, timedelta, timezone
 from enum import IntEnum
+from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import func, literal, select
+from sqlalchemy import case, func, literal, select
 from sqlalchemy.orm import Session
 
 from .academic import StudySession
@@ -101,3 +102,32 @@ def comparison(end: date, days: Window = Window.week, zone: str = Query("UTC", m
         previous=Period(start=first, end=middle - timedelta(days=1),
                         **{key: row.previous for key, row in rows.items()}),
     )
+
+class ChartDays(IntEnum):
+    week = 7
+    fortnight = 14
+    month = 30
+
+
+class DailyCount(BaseModel):
+    day: date
+    count: int
+
+
+@router.get("/daily", response_model=list[DailyCount])
+def daily_counts(source: Literal["notes", "events", "projects"], end: date, days: ChartDays = ChartDays.week,
+                 zone: str = Query("UTC", max_length=100), db: Session = Depends(get_db)):
+    column = {"notes": Note.created_at, "events": PersonalEvent.starts_at, "projects": Project.updated_at}[source]
+    try:
+        tz = ZoneInfo(zone)
+        first = end - timedelta(days=days - 1)
+        dates = [first + timedelta(days=i) for i in range(days + 1)]
+        boundaries = [datetime.combine(day, time.min, tz).astimezone(timezone.utc) for day in dates]
+    except (ValueError, OverflowError, ZoneInfoNotFoundError):
+        raise HTTPException(422, "Intervallo o fuso orario non valido.")
+    # Group in SQL using local midnights, including 23- and 25-hour days.
+    bucket = case(*[(column < stop, i) for i, stop in enumerate(boundaries[1:-1])], else_=days - 1).label("bucket")
+    statement = (select(bucket, func.count()).where(column >= boundaries[0], column < boundaries[-1])
+                 .group_by("bucket"))
+    counts = dict(db.execute(statement).all())
+    return [DailyCount(day=day, count=counts.get(i, 0)) for i, day in enumerate(dates[:-1])]
