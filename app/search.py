@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from . import academic, finance
 from .db import get_db
 from .inbox import InboxItem
-from .life_resources import PersonalGoal
+from .life_resources import PersonalGoal, Workout
 from .models import Note
 from .projects import Project
 from .events import PersonalEvent
@@ -91,7 +91,10 @@ def sources():
                     (PersonalEvent.title, PersonalEvent.description, PersonalEvent.location), lambda i, _: f"/calendar?evento={i}")
     personal_goals = source("Obiettivi personali", PersonalGoal, PersonalGoal.title, PersonalGoal.category, PersonalGoal.due_date,
                             (PersonalGoal.title, PersonalGoal.description, PersonalGoal.category), "/life?tab=obiettivi")
-    return [projects, events, notes, personal_goals, tasks, exams, courses, grades, materials, academic_goals, transactions, savings]
+    workouts = source("Allenamenti", Workout, Workout.name, Workout.sport, Workout.day,
+                      (Workout.name, Workout.sport, Workout.notes, Workout.description, Workout.place),
+                      lambda i, _: f"/health?allenamento={i}")
+    return [projects, events, notes, workouts, personal_goals, tasks, exams, courses, grades, materials, academic_goals, transactions, savings]
 
 
 def select_matches(adapter, words):

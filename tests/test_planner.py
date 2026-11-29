@@ -200,10 +200,33 @@ def test_analytics_preserves_local_dates_at_dst_boundary(planner_client):
     assert response.status_code == 200
     data = response.json()
     assert data["current"] == {"start":"2026-03-23", "end":"2026-03-29",
-                               "notes":2, "events":0, "study":0, "workouts":0}
+                               "notes":2, "events":0, "study":0, "workouts":0, "projects_due":0,
+                               "projects_completed":0, "transactions":0, "income_cents":0, "expense_cents":0}
     assert data["previous"]["notes"] == 1
     for override in ({"days":9}, {"zone":"Atlantis/Invalid"}, {"end":"9999-12-31"}):
         assert c.get("/api/analytics", params=params | override).status_code == 422
+
+
+def test_analytics_reports_recorded_money_deadlines_and_workout_weeks(planner_client):
+    c, _ = planner_client
+    account = c.post("/api/finance/accounts", json={"name":"Test"}).json()["id"]
+    for kind, cents, day in [("income", 20123, "2026-04-01"), ("expense", 321, "2026-04-07"),
+                             ("expense", 999, "2026-03-31"), ("expense", 555, "2026-04-08")]:
+        assert c.post("/api/finance/transactions", json={"type":kind, "amount_cents":cents,
+                      "day":day, "account_id":account}).status_code == 201
+    for day, status in [("2026-04-01", "completed"), ("2026-04-06", "active"), (None, "idea")]:
+        assert c.post("/api/projects", json={"title":"Progetto", "target_date":day, "status":status}).status_code == 201
+    for day in ("2026-04-01", "2026-03-31"):
+        assert c.post("/api/life/workouts", json={"name":"Test", "sport":"Volley", "day":day}).status_code == 201
+    report = c.get("/api/analytics", params={"end":"2026-04-07"}).json()
+    current = report["current"]
+    assert (current["transactions"], current["income_cents"], current["expense_cents"]) == (2, 20123, 321)
+    assert (current["projects_due"], current["projects_completed"]) == (2, 1)
+    assert report["previous"]["expense_cents"] == 999
+    found = c.get("/api/search", params={"q":"Volley"}).json()["results"]
+    assert len(found) == 2 and all(r["to"] == f"/health?allenamento={r['id']}" for r in found)
+    assert [w["planned"] for w in report["workout_weeks"]] == [0, 0, 0, 1, 1]
+    assert report["workout_weeks"][-1] == {"start":"2026-04-01", "end":"2026-04-07", "planned":1, "completed":0}
 
 
 @pytest.mark.parametrize("url", ["http://provider.invalid/v1", "https://user@provider.invalid",
@@ -236,3 +259,19 @@ def test_graph_resolves_note_references_and_omits_missing_records(planner_client
     filtered = c.get("/api/graph", params={"relation":"note-links","q":"verbale"}).json()
     assert len(filtered["connections"]) == 1
     assert filtered["connections"][0]["destination"]["path"] == f"/knowledge?nota={target['id']}"
+
+def test_calendar_links_validate_targets_and_reject_stale_changes(planner_client):
+    c, _ = planner_client
+    event = c.post("/api/life/events", json={"title":"Studio", "starts_at":"2026-12-01T10:00:00Z"}).json()["id"]
+    project = c.post("/api/projects", json={"title":"Lingue"}).json()["id"]
+    task = c.post("/api/academic/tasks", json={"title":"Verbi"}).json()["id"]
+    path = f"/api/planner/events/{event}/references"
+    before = c.get(path).json()
+    after = {"project_id":project, "source_key":f"school-{task}"}
+    assert c.put(path, json={"expected":before, "references":after}).json() == after
+    assert c.get(path).json() == after
+    assert c.put(path, json={"expected":before, "references":after}).status_code == 200
+    assert c.put(path, json={"expected":before, "references":{"source_key":None}}).status_code == 409
+    assert c.put(path, json={"expected":after, "references":{"source_key":"school-9999999"}}).status_code == 422
+    graph = c.get("/api/graph?relation=project-blocks").json()["connections"]
+    assert graph[0]["destination"]["path"] == f"/projects?id={project}"

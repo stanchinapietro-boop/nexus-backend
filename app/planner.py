@@ -359,6 +359,53 @@ def block_links(db: Session = Depends(get_db)):
     return db.scalars(select(BlockLink).join(PersonalEvent, PersonalEvent.id == BlockLink.event_id)).all()
 
 
+class EventReferences(Fields):
+    project_id: int | None = Field(default=None, gt=0)
+    source_key: Key | None = None
+
+
+class ReferenceChange(Fields):
+    expected: EventReferences
+    references: EventReferences
+
+
+def references(link):
+    return EventReferences(project_id=link.project_id, source_key=link.source_key) if link else EventReferences()
+
+
+@router.get("/events/{event_id}/references", response_model=EventReferences)
+def event_references(event_id: int, db: Session = Depends(get_db)):
+    if not db.get(PersonalEvent, event_id):
+        raise HTTPException(404, "Evento non trovato")
+    return references(db.get(BlockLink, event_id))
+
+
+@router.put("/events/{event_id}/references", response_model=EventReferences)
+def update_event_references(event_id: int, data: ReferenceChange, db: Session = Depends(get_db)):
+    from .academic import StudyTask
+    if not db.get(PersonalEvent, event_id, with_for_update=True):
+        raise HTTPException(404, "Evento non trovato")
+    link = db.get(BlockLink, event_id, with_for_update=True)
+    current = references(link)
+    desired = data.references
+    if current == desired:
+        return current
+    if current != data.expected:
+        raise HTTPException(409, "I collegamenti sono cambiati. Rileggi i valori prima di salvare.")
+    if desired.project_id is not None and not db.get(Project, desired.project_id):
+        raise HTTPException(422, "Progetto inesistente")
+    if desired.source_key and desired.source_key != current.source_key:
+        prefix, _, task_id = desired.source_key.partition("-")
+        if prefix != "school" or not task_id.isascii() or not task_id.isdigit() or len(task_id)>9 or not db.get(StudyTask, int(task_id)):
+            raise HTTPException(422, "Attività inesistente")
+    if link is None:
+        link = BlockLink(event_id=event_id, color="#38bdf8")
+        db.add(link)
+    link.project_id, link.source_key = desired.project_id, desired.source_key
+    db.commit()
+    return desired
+
+
 def write_block(i, data, db):
     from sqlalchemy import func
     if db.get_bind().dialect.name == "postgresql":
