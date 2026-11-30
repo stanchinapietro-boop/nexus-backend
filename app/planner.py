@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import CheckConstraint, Date, DateTime, ForeignKey, Integer, JSON, String, Text, select, update
+from sqlalchemy import CheckConstraint, Date, DateTime, ForeignKey, Integer, JSON, String, Text, cast, func, literal, select, union, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
@@ -325,7 +325,7 @@ def control_focus(i: int, action: Literal["pause","resume","complete","cancel"],
     return focus_out(row, now)
 
 
-from .events import PersonalEvent
+from .events import EventOut, PersonalEvent
 
 
 class BlockLink(Base):
@@ -357,6 +357,42 @@ class BlockIn(Fields):
 @router.get("/blocks")
 def block_links(db: Session = Depends(get_db)):
     return db.scalars(select(BlockLink).join(PersonalEvent, PersonalEvent.id == BlockLink.event_id)).all()
+
+
+class ProjectAgenda(BaseModel):
+    events: list[EventOut]
+    has_more: bool
+
+
+@router.get("/projects/linked-task-count")
+def linked_task_count(db: Session = Depends(get_db)):
+    from .academic import StudyTask
+
+    links = union(
+        select(Placement.key.label("key")).where(Placement.project_id.is_not(None)),
+        select(BlockLink.source_key.label("key")).where(BlockLink.project_id.is_not(None)),
+    ).subquery()
+    task_key = literal("school-") + cast(StudyTask.id, String)
+    count = db.scalar(select(func.count()).select_from(StudyTask).join(links, links.c.key == task_key))
+    return {"count": count}
+
+
+@router.get("/projects/{project_id}/agenda", response_model=ProjectAgenda)
+def project_agenda(project_id: int, period: Literal["upcoming", "history"], anchor: datetime,
+                   offset: Annotated[int, Query(ge=0)] = 0, db: Session = Depends(get_db)):
+    if anchor.utcoffset() is None:
+        raise HTTPException(422, "La data deve includere il fuso orario.")
+    if not db.get(Project, project_id):
+        raise HTTPException(404, "Progetto non trovato")
+    anchor = anchor.astimezone(timezone.utc)
+    start = PersonalEvent.starts_at
+    query = select(PersonalEvent).join(BlockLink).where(BlockLink.project_id == project_id)
+    if period == "history":
+        query = query.where(start < anchor).order_by(start.desc(), PersonalEvent.id.desc())
+    else:
+        query = query.where(start >= anchor).order_by(start, PersonalEvent.id)
+    rows = db.scalars(query.offset(offset).limit(13)).all()
+    return ProjectAgenda(events=rows[:12], has_more=len(rows) > 12)
 
 
 class EventReferences(Fields):

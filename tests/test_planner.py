@@ -273,13 +273,40 @@ def test_calendar_links_validate_targets_and_reject_stale_changes(planner_client
     path = f"/api/planner/events/{event}/references"
     before = c.get(path).json()
     after = {"project_id":project, "source_key":f"school-{task}"}
+    assert c.get("/api/planner/projects/linked-task-count").json() == {"count":0}
     assert c.put(path, json={"expected":before, "references":after}).json() == after
+    assert c.get("/api/planner/projects/linked-task-count").json() == {"count":1}
     assert c.get(path).json() == after
     assert c.put(path, json={"expected":before, "references":after}).status_code == 200
     assert c.put(path, json={"expected":before, "references":{"source_key":None}}).status_code == 409
     assert c.put(path, json={"expected":after, "references":{"source_key":"school-9999999"}}).status_code == 422
     graph = c.get("/api/graph?relation=project-blocks").json()["connections"]
     assert graph[0]["destination"]["path"] == f"/projects?id={project}"
+
+def test_project_agenda_period_boundary_pagination_and_isolation(planner_client):
+    c, _ = planner_client
+    project = c.post("/api/projects", json={"title":"Archivio"}).json()["id"]
+    other = c.post("/api/projects", json={"title":"Altro"}).json()["id"]
+    stamp = "2027-01-01T10:00:00Z"
+    def link_event(title, date, owner):
+        event = c.post("/api/life/events", json={"title":title,"starts_at":date}).json()["id"]
+        assert c.put(f"/api/planner/events/{event}/references", json={
+            "expected":{}, "references":{"project_id":owner}
+        }).status_code == 200
+        return event
+    past = link_event("Passato", "2026-12-31T23:00:00Z", project)
+    link_event("Privato altro progetto", stamp, other)
+    upcoming = [link_event(f"Incontro {n}", stamp, project) for n in range(13)]
+    path = f"/api/planner/projects/{project}/agenda"
+    args = {"anchor":stamp, "period":"upcoming"}
+    first = c.get(path, params=args).json()
+    last = c.get(path, params={**args,"offset":12}).json()
+    assert [row["id"] for row in first["events"]+last["events"]] == upcoming
+    assert first["has_more"] and not last["has_more"]
+    assert [row["id"] for row in c.get(path, params={**args,"period":"history"}).json()["events"]] == [past]
+    assert c.get(path, params={**args,"anchor":"2027-01-01T10:00:00"}).status_code == 422
+    assert c.get("/api/planner/projects/999999/agenda", params=args).status_code == 404
+
 
 def test_event_series_round_trip_dst_month_end_and_retry(planner_client):
     c, _ = planner_client
