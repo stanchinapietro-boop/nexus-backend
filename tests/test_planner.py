@@ -280,3 +280,25 @@ def test_calendar_links_validate_targets_and_reject_stale_changes(planner_client
     assert c.put(path, json={"expected":after, "references":{"source_key":"school-9999999"}}).status_code == 422
     graph = c.get("/api/graph?relation=project-blocks").json()["connections"]
     assert graph[0]["destination"]["path"] == f"/projects?id={project}"
+
+def test_event_series_round_trip_dst_month_end_and_retry(planner_client):
+    c, _ = planner_client
+    path = "/api/life/event-series"
+    assert c.get(path+"/capabilities").json() == {"available":True}
+    seed = {"id":str(uuid4()), "event":{"title":"Allenamento", "starts_at":"2027-03-21T09:00:00+01:00",
+            "ends_at":"2027-03-21T10:00:00+01:00"}, "frequency":"weekly", "timezone":"Europe/Rome", "occurrences":3}
+    result = c.post(path,json=seed)
+    assert result.status_code == 201
+    events = result.json()
+    assert [row["starts_at"] for row in events] == ["2027-03-21T08:00:00Z","2027-03-28T07:00:00Z","2027-04-04T07:00:00Z"]
+    assert events[1]["ends_at"] == "2027-03-28T08:00:00Z"
+    assert c.post(path,json=seed).json() == events
+    assert c.post(path,json=seed | {"occurrences":2}).status_code == 409
+    assert len(c.get("/api/life/events").json()) == 3
+    assert c.get(path+f"/occurrences/{events[1]['id']}").json() == {
+        "frequency":"weekly","timezone":"Europe/Rome","position":2,"occurrences":3}
+    monthly = seed | {"id":str(uuid4()),"event":{"title":"Mese", "starts_at":"2028-01-31T08:00:00Z"},"frequency":"monthly"}
+    assert [r["starts_at"][:10] for r in c.post(path,json=monthly).json()] == ["2028-01-31","2028-02-29","2028-03-31"]
+    for changes in ({"timezone":"Invalid/Zone"},{"occurrences":200},{"frequency":"yearly"}):
+        assert c.post(path,json=seed | changes).status_code == 422
+    assert len(c.get("/api/life/events").json()) == 6

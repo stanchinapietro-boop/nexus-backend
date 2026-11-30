@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import models, notifications, schemas
-from . import automations, life_resources, volley
+from . import automations, event_series, life_resources, volley
 from . import cloud_sync, planner
 from . import finance
 from . import academic
@@ -70,6 +70,7 @@ app.include_router(automations.router, dependencies=[Depends(auth.require_auth)]
 app.include_router(finance.router, dependencies=protected)
 app.include_router(academic.router, dependencies=protected)
 app.include_router(events.router, dependencies=protected)
+app.include_router(event_series.router, dependencies=protected)
 app.include_router(projects.router, dependencies=protected)
 app.include_router(activity.router, dependencies=protected)
 app.include_router(graph.router, dependencies=protected)
