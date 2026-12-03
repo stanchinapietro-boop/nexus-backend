@@ -283,6 +283,32 @@ def test_calendar_links_validate_targets_and_reject_stale_changes(planner_client
     graph = c.get("/api/graph?relation=project-blocks").json()["connections"]
     assert graph[0]["destination"]["path"] == f"/projects?id={project}"
 
+def test_graph_connects_calendar_notes_and_planner_goals(planner_client):
+    c, _ = planner_client
+    project = c.post("/api/projects", json={"title":"Torneo"}).json()["id"]
+    goal = c.post("/api/life/goals", json={"title":"Finale"}).json()["id"]
+    task = c.post("/api/academic/tasks", json={"title":"Preparazione"}).json()["id"]
+    event = c.post("/api/life/events", json={"title":"Ritrovo","starts_at":"2030-01-08T10:00:00Z"}).json()["id"]
+    assert c.put(f"/api/planner/placements/project-{project}", json={"version":0, "goal_id":goal}).status_code == 200
+    assert c.put(f"/api/planner/events/{event}/references", json={"expected":{}, "references":{"source_key":f"school-{task}"}}).status_code == 200
+    for relation, term, source, destination, cursor in [
+        ("task-blocks", "preparazione", f"/calendar?evento={event}", f"/academic?sezione=activities&attivita={task}", event),
+        ("project-goals", "finale", f"/projects?id={project}", f"/goals?obiettivo={goal}", project),
+    ]:
+        path = "/api/graph"
+        edge, = c.get(path, params={"relation":relation, "q":term}).json()["connections"]
+        assert (edge["origin"]["path"], edge["destination"]["path"]) == (source, destination)
+        assert not c.get(path, params={"relation":relation, "before":cursor}).json()["connections"]
+        assert not c.get(path, params={"relation":relation, "q":"%"}).json()["connections"]
+    refs = f"[[evento:{event}]] [[obiettivo:{goal}]] [[evento:{event}]] [[obiettivo:987654321]]"
+    assert c.post("/api/notes", json={"title":"Programma", "content":refs}).status_code == 201
+    notes = "/api/graph?relation=note-links"
+    assert {e["destination"]["path"] for e in c.get(notes).json()["connections"]} == {
+        f"/calendar?evento={event}", f"/goals?obiettivo={goal}"}
+    assert c.delete(f"/api/life/events/{event}").status_code == 204
+    assert [e["destination"]["title"] for e in c.get(notes).json()["connections"]] == ["Finale"]
+
+
 def test_project_agenda_period_boundary_pagination_and_isolation(planner_client):
     c, _ = planner_client
     project = c.post("/api/projects", json={"title":"Archivio"}).json()["id"]
