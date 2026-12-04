@@ -5,6 +5,7 @@ from starlette.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from . import inbox_rule
 from . import models, notifications, schemas
 from . import automations, event_series, life_resources, volley
 from . import cloud_sync, planner
@@ -66,6 +67,7 @@ app.include_router(auth.router)
 app.include_router(planner.router, dependencies=protected)
 app.include_router(life_resources.router, dependencies=protected)
 app.include_router(volley.router, dependencies=protected)
+app.include_router(inbox_rule.router, dependencies=[Depends(auth.require_auth)])
 app.include_router(automations.router, dependencies=[Depends(auth.require_auth)])
 app.include_router(finance.router, dependencies=protected)
 app.include_router(academic.router, dependencies=protected)

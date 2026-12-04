@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
+from . import inbox_rule
 from .db import get_db
 from .models import Note
 from .academic import StudyTask, TaskMeta
@@ -186,7 +187,7 @@ def capture(data: Capture, response: Response, db: Session = Depends(get_db)):
     row = InboxItem(**values, request_id=key, request_hash=digest)
     db.add(row)
     try:
-        db.commit()
+        db.flush()
     except IntegrityError:
         db.rollback()
         existing = db.scalar(select(InboxItem).where(InboxItem.request_id == key))
@@ -196,6 +197,13 @@ def capture(data: Capture, response: Response, db: Session = Depends(get_db)):
             raise HTTPException(409, "Identificativo già utilizzato per un altro elemento")
         response.status_code = 200
         return existing
+    # Match only new captures without an explicit destination. Retries take the
+    # existing-record path above, even if the routing rule has since changed.
+    if row.tags and not row.destination and inbox_rule.available(db):
+        rule = inbox_rule.read_rule(db)
+        if rule.matches(row.tags, row.title, row.content):
+            stage_conversion(row.id, rule.action, db)
+    db.commit()
     return row
 
 
@@ -227,7 +235,7 @@ class EventTime(BaseModel):
     starts_at: AwareDatetime
 
 
-def convert(item_id: int, target: str, db: Session, starts_at: datetime | None = None):
+def stage_conversion(item_id: int, target: str, db: Session, starts_at: datetime | None = None):
     # Un solo writer ottiene l'elemento. Destinazione e collegamento vengono salvati insieme.
     captured = db.execute(update(InboxItem).where(InboxItem.id == item_id, InboxItem.converted_at.is_(None))
                           .values(converted_at=utcnow(), status="completed", destination=target))
@@ -255,6 +263,11 @@ def convert(item_id: int, target: str, db: Session, starts_at: datetime | None =
     if target == "task":
         db.add(TaskMeta(task_id=record.id, description=item.content))
     setattr(item, id_field, record.id)
+    return item
+
+
+def convert(item_id: int, target: str, db: Session, starts_at: datetime | None = None):
+    item = stage_conversion(item_id, target, db, starts_at)
     result = ItemOut.model_validate(item)
     db.commit()
     return result
