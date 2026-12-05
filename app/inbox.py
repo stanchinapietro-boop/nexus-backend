@@ -201,7 +201,10 @@ def capture(data: Capture, response: Response, db: Session = Depends(get_db)):
     # existing-record path above, even if the routing rule has since changed.
     if row.tags and not row.destination and inbox_rule.available(db):
         rule = inbox_rule.read_rule(db)
-        if rule.matches(row.tags, row.title, row.content):
+        prepared = rule.prepare(row.tags, row.title, row.content, row.source)
+        if prepared is not None:
+            row.tags, row.content = prepared
+            db.flush()
             stage_conversion(row.id, rule.action, db)
     db.commit()
     return row

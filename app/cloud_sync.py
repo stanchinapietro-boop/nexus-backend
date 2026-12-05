@@ -83,7 +83,8 @@ class Visual(BaseModel):
 
 class PageSection(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    id: Literal["module","history","assistant","goals","habits","health"]
+    id: Literal["module","history","assistant","goals","habits","health","training","volley",
+                "courses","grades","study","savings","notices"]
     wide: bool
     visible: bool
 
@@ -100,7 +101,7 @@ def page_sections(rows: list[PageSection]) -> list[PageSection]:
     return distinct_sections(rows)
 
 
-Sections = Annotated[list[PageSection], Field(min_length=3,max_length=6), AfterValidator(page_sections)]
+Sections = Annotated[list[PageSection], Field(min_length=3,max_length=13), AfterValidator(page_sections)]
 PageLayouts = Annotated[dict[Annotated[str,StringConstraints(pattern=r"^/[a-z-]{1,32}(/[a-z0-9-]{1,32})?$")], Sections], Field(max_length=128)]
 
 
