@@ -6,13 +6,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import case, func, literal, select
+from sqlalchemy import Date, case, func, literal, select
 from sqlalchemy.orm import Session
 
 from .academic import StudySession
 from .db import get_db
 from .events import PersonalEvent
-from .finance import Transaction
+from .finance import Account, Transaction
 from .projects import Project
 from .life_resources import Workout
 from .models import Note
@@ -107,6 +107,55 @@ class ChartDays(IntEnum):
     week = 7
     fortnight = 14
     month = 30
+
+
+class FinanceDays(IntEnum):
+    week = 7
+    month = 30
+    quarter = 90
+    year = 365
+
+
+class DailyFinance(BaseModel):
+    day: date
+    balance_cents: int
+    income_cents: int
+    expense_cents: int
+
+
+@router.get("/finance-daily", response_model=list[DailyFinance])
+def finance_days(end: date, days: FinanceDays = FinanceDays.month, db: Session = Depends(get_db)):
+    """Closing balances, using the same undated opening amounts as /finance/report."""
+    try:
+        first = end - timedelta(days=days - 1)
+    except OverflowError:
+        raise HTTPException(422, "Intervallo non valido.")
+
+    # One statement snapshot. Fold all earlier entries into a single opening bucket.
+    bucket = case((Transaction.day >= first, Transaction.day), else_=None).label("bucket")
+    daily = (select(bucket,
+                    func.sum(Transaction.amount_cents).filter(Transaction.type == "income"),
+                    func.sum(Transaction.amount_cents).filter(Transaction.type == "expense"))
+             .where(Transaction.day <= end).group_by("bucket"))
+    opening = select(literal(None, type_=Date), func.sum(Account.initial_cents), literal(0))
+    totals = {}
+    balance = None
+    for day, incoming, outgoing in db.execute(opening.union_all(daily)):
+        if day is None:
+            if incoming is not None or outgoing:
+                balance = (balance or 0) + (incoming or 0) - (outgoing or 0)
+        else:
+            totals[day] = (incoming or 0, outgoing or 0)
+    if balance is None and not totals:
+        return []
+    balance = balance or 0
+    values = []
+    for i in range(days):
+        day = first + timedelta(days=i)
+        income, expense = totals.get(day, (0, 0))
+        balance += income - expense
+        values.append(DailyFinance(day=day, balance_cents=balance, income_cents=income, expense_cents=expense))
+    return values
 
 
 class DailyCount(BaseModel):

@@ -1,6 +1,6 @@
 """Single-owner cloud settings and an opaque workspace revision."""
 import json
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter
 from sqlalchemy import text
@@ -37,6 +37,10 @@ class WidgetOptions(BaseModel):
     dataSource: Literal["notes", "events", "projects"] = "notes"
     chartStyle: Literal["bars", "line", "table"] = "bars"
     chartDays: Literal[7, 14, 30] = 7
+    financeDays: Literal[7, 30, 90, 365] = 30
+    financeMetric: Literal["balance_cents", "income_cents", "expense_cents"] = "balance_cents"
+    taskFilter: Literal["all", "urgent", "important", "today", "high"] = "all"
+    subtitle: Annotated[str, StringConstraints(max_length=100)] = ""
     refreshSeconds: Literal[0, 60, 300, 900] = 0
 
 
@@ -81,10 +85,14 @@ class Visual(BaseModel):
     wallpaper: Annotated[str, StringConstraints(max_length=10000, pattern=r"^data:image/webp;base64,UklGR[A-Za-z0-9+/]+={0,2}$")] | None = None
 
 
+PageSectionId = Literal["module","history","assistant","goals","habits","health","training","volley",
+                        "courses","grades","study","savings","notices","averages","lessons","budgets",
+                        "recurring","inbox","nextvolley","recentvolley","volleyskills","runs"]
+
+
 class PageSection(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    id: Literal["module","history","assistant","goals","habits","health","training","volley",
-                "courses","grades","study","savings","notices"]
+    id: PageSectionId
     wide: bool
     visible: bool
 
@@ -101,7 +109,7 @@ def page_sections(rows: list[PageSection]) -> list[PageSection]:
     return distinct_sections(rows)
 
 
-Sections = Annotated[list[PageSection], Field(min_length=3,max_length=13), AfterValidator(page_sections)]
+Sections = Annotated[list[PageSection], Field(min_length=3,max_length=len(get_args(PageSectionId))), AfterValidator(page_sections)]
 PageLayouts = Annotated[dict[Annotated[str,StringConstraints(pattern=r"^/[a-z-]{1,32}(/[a-z0-9-]{1,32})?$")], Sections], Field(max_length=128)]
 
 
@@ -139,7 +147,34 @@ def unique_actions(actions):
 QuickActions = Annotated[list[QuickAction], Field(max_length=11), AfterValidator(unique_actions)]
 
 
+WidgetId = Annotated[str, StringConstraints(pattern=r"^[a-z]+(~([1-9][0-9]?|1[01][0-9]|12[0-8]))?$", max_length=40)]
+WidgetIds = Annotated[list[WidgetId], Field(max_length=128)]
+
+
+class Grid(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    dashboardOrder: WidgetIds
+    dashboardHidden: WidgetIds
+    dashboardWide: WidgetIds
+    dashboardSizes: WidgetSizes
+    widgetSettings: WidgetSettings
+
+
+def valid_grid(grid: Grid) -> Grid:
+    ids = set(grid.dashboardOrder)
+    if not ids or len(ids) != len(grid.dashboardOrder):
+        raise ValueError("invalid widget order")
+    for entries in (grid.dashboardHidden, grid.dashboardWide, grid.dashboardSizes, grid.widgetSettings):
+        if not ids.issuperset(entries) or len(set(entries)) != len(entries):
+            raise ValueError("invalid widget instance")
+    return grid
+
+
+Grids = dict[Literal["desktop", "mobile", "commandMobile"], Annotated[Grid, AfterValidator(valid_grid)]]
+
+
 class Appearance(BaseModel):
+    grids: Grids = Field(default_factory=dict)
     quickActions: QuickActions = Field(default_factory=list)
     navigation: Navigation = Field(default_factory=dict)
     cardLayouts: CardLayouts = Field(default_factory=dict)
@@ -192,11 +227,13 @@ def preferences(body: PreferenceChange, db: Session = Depends(get_db)):
     allowed = set("savedThemes colors profiles activeProfile theme badges quietFrom quietTo accent hiddenTabs hiddenWidgets compactSidebar favoritePaths navOrder recentCommands dashboardOrder dashboardHidden dashboardWide density timeZone clock dateFormat tasksView tasksUrgency".split())
     patch=json.dumps(body.patch,allow_nan=False,ensure_ascii=False,separators=(",",":"))
     allowed.update(("visual", "recentColors", "dashboardSizes", "pageLayouts", "navigation", "interfaceProfiles"))
-    allowed.update(("cardLayouts","reminderTemplates","widgetSettings","quickActions"))
-    limit = 512000 if {"profiles","interfaceProfiles","cardLayouts","widgetSettings"} & body.patch.keys() else 16000
+    allowed.update(("grids","cardLayouts","reminderTemplates","widgetSettings","quickActions"))
+    limit = 512000 if {"grids","profiles","interfaceProfiles","cardLayouts","widgetSettings"} & body.patch.keys() else 16000
     if not body.patch or set(body.patch)-allowed or len(patch.encode("utf-8")) > limit:
         raise HTTPException(422,"Preferenze non valide")
     try:
+        if "grids" in body.patch:
+            TypeAdapter(Grids).validate_python(body.patch["grids"])
         if "quickActions" in body.patch:
             TypeAdapter(QuickActions).validate_python(body.patch["quickActions"])
         if "widgetSettings" in body.patch:
