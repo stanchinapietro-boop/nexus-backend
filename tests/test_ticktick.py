@@ -132,6 +132,7 @@ def test_oauth_state_survives_new_session_and_cannot_replay(tmp_path,monkeypatch
     engine=create_engine("sqlite:///"+str(tmp_path/"oauth.db"))
     tt.IntegrationToken.__table__.create(engine)
     monkeypatch.setenv("TICKTICK_CLIENT_ID","test-client")
+    monkeypatch.setenv("SESSION_SECRET","s"*40)
     monkeypatch.setenv("TICKTICK_TOKEN","older-test-value")
     with Session(engine) as first:
         state=parse_qs(urlparse(tt.login(first).headers["location"]).query)["state"][0]

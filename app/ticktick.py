@@ -17,6 +17,7 @@ from sqlalchemy import String, JSON, BigInteger, delete
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .db import Base, get_db
+from .vault import seal, unseal
 
 router = APIRouter(prefix="/api/ticktick", tags=["ticktick"])
 API = "https://api.ticktick.com/open/v1"
@@ -67,7 +68,7 @@ def _token(db: Session) -> str:
         return _env_token()
     if not row:
         raise HTTPException(401, "TickTick non collegato")
-    return row.access_token
+    return unseal(row.access_token)
 
 
 def _req(token: str, method: str, path: str, **kw):
@@ -159,8 +160,8 @@ def callback(code: str = "", state: str = "", db: Session = Depends(get_db)):
     except Exception:
         return RedirectResponse(f"{front}/tasks?ticktick=errore")
     row = _stored(db)
-    if row: row.access_token = token
-    else: db.add(IntegrationToken(provider="ticktick", access_token=token))
+    if row: row.access_token = seal(token)
+    else: db.add(IntegrationToken(provider="ticktick", access_token=seal(token)))
     db.commit()
     return RedirectResponse(f"{front}/tasks?ticktick=ok")
 

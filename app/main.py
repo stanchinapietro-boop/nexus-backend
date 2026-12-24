@@ -14,7 +14,7 @@ from . import academic
 from . import auth
 from . import inbox
 from . import activity, analytics, projects, search, events, graph
-from . import ticktick
+from . import integrations, ticktick
 from .db import Base, engine, get_db
 
 
@@ -79,6 +79,7 @@ app.include_router(graph.router, dependencies=protected)
 app.include_router(analytics.router, dependencies=protected)
 app.include_router(search.router, dependencies=protected)
 app.include_router(ticktick.router, dependencies=protected)
+app.include_router(integrations.router, dependencies=protected)
 app.include_router(inbox.router, dependencies=protected)
 
 
