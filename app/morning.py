@@ -1,9 +1,11 @@
 """Buongiorno: quando la sveglia si ferma, l'iPhone avvisa NEXUS e NEXUS manda le cose da fare."""
 import hashlib
 import hmac
+import re
 import secrets
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -35,6 +37,8 @@ class Morning(Base):
     alarm_hash: Mapped[str | None] = mapped_column(String(64))
     last_day: Mapped[date | None]
     cron_hash: Mapped[str | None] = mapped_column(String(64))
+    health_hash: Mapped[str | None] = mapped_column(String(64))
+    health_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class PushDevice(Base):
@@ -103,6 +107,7 @@ def read_settings(db: Session = Depends(get_db)):
     devices = db.scalars(select(PushDevice).order_by(PushDevice.id)).all()
     return {"enabled": row.enabled, "each": row.each, "timezone": row.timezone, "public_key": public,
             "alarm_ready": row.alarm_hash is not None, "last_day": row.last_day,
+            "health_ready": row.health_hash is not None, "health_at": row.health_at,
             "devices": [{"id": d.id, "name": d.name, "created_at": d.created_at, "endpoint": d.endpoint} for d in devices]}
 
 
@@ -127,14 +132,24 @@ def remove_device(device_id: int, db: Session = Depends(get_db)):
     db.commit()
 
 
-@router.post("/token", status_code=201)
-def new_token(db: Session = Depends(get_db)):
-    """Il token si vede una volta sola: nel database resta l'impronta. Rigenerarlo annulla il precedente."""
+def issue(db: Session, column: str) -> dict:
+    """Il codice si vede una volta sola: nel database resta l'impronta. Rigenerarlo annulla il precedente."""
     settings(db)
     token = secrets.token_urlsafe(32)
-    db.execute(update(Morning).where(Morning.id == 1).values(alarm_hash=hashlib.sha256(token.encode()).hexdigest()))
+    db.execute(update(Morning).where(Morning.id == 1).values({column: hashlib.sha256(token.encode()).hexdigest()}))
     db.commit()
     return {"token": token}
+
+
+@router.post("/token", status_code=201)
+def new_token(db: Session = Depends(get_db)):
+    return issue(db, "alarm_hash")
+
+
+@router.post("/token/health", status_code=201)
+def new_health_token(db: Session = Depends(get_db)):
+    """Separato dalla sveglia: collegare Salute non interrompe il buongiorno già configurato."""
+    return issue(db, "health_hash")
 
 
 def plural(count: int, one: str, many: str) -> str:
@@ -213,39 +228,116 @@ def now_in(tz) -> datetime:
     return datetime.now(tz)
 
 
+def bearer(authorization: str) -> str:
+    return hashlib.sha256(authorization.removeprefix("Bearer ").strip().encode()).hexdigest()
+
+
 def phone(authorization: str = Header(default="", max_length=200), db: Session = Depends(get_db)) -> Morning:
     row = db.get(Morning, 1)
-    given = hashlib.sha256(authorization.removeprefix("Bearer ").strip().encode()).hexdigest()
-    if row is None or row.alarm_hash is None or not hmac.compare_digest(given, row.alarm_hash):
+    if row is None or row.alarm_hash is None or not hmac.compare_digest(bearer(authorization), row.alarm_hash):
         raise HTTPException(401, "Token della sveglia non valido")
     return row
 
 
+def health_phone(authorization: str = Header(default="", max_length=200), db: Session = Depends(get_db)) -> Morning:
+    """Accetta il codice di Salute; quello della sveglia resta valido per chi l'aveva già collegato."""
+    row, given = db.get(Morning, 1), bearer(authorization)
+    if row is None or not any(known and hmac.compare_digest(given, known) for known in (row.health_hash, row.alarm_hash)):
+        raise HTTPException(401, "Codice di Salute non valido")
+    return row
+
+
+def total(values):
+    return sum(values)
+
+
+def mean(values):
+    return sum(values) / len(values)
+
+
+# campo inviato: (colonna, moltiplicatore, minimo, massimo, come riunire più campioni, nome leggibile)
+MEASURES = {
+    "steps": ("steps", 1, 0, 200000, total, "passi"),
+    "distance_km": ("distance_meters", 1000, 0, 300000, total, "km"),
+    "flights": ("flights", 1, 0, 2000, total, "piani di scale"),
+    "heart_rate": ("heart_rate", 1, 20, 250, mean, "battito medio"),
+    "heart_min": ("heart_min", 1, 20, 250, min, "battito minimo"),
+    "heart_max": ("heart_max", 1, 20, 250, max, "battito massimo"),
+    "sleep_minutes": ("sleep_minutes", 1, 0, 1440, total, "sonno"),
+    "move_minutes": ("move_minutes", 1, 0, 1440, total, "movimento"),
+    "weight_kg": ("weight_grams", 1000, 20000, 400000, mean, "peso"),
+}
+NUMBER = re.compile(r"[-+]?\d+(?:[.,]\d+)*")
+
+
+def numbers(name: str, value) -> list[float]:
+    """Comandi Rapidi invia numeri, testi come «5,3 km» o elenchi di campioni, uno per riga."""
+    if isinstance(value, bool):
+        raise ValueError(name)
+    if value is None or isinstance(value, (int, float)):
+        return [] if value is None else [float(value)]
+    parts = value if isinstance(value, list) else str(value).splitlines()
+    if isinstance(value, list):
+        return [number for part in parts if not isinstance(part, (list, dict)) for number in numbers(name, part)]
+    found = []
+    for part in filter(None, (part.strip() for part in parts)):
+        match = NUMBER.match(part)
+        if match is None:
+            raise ValueError(name)
+        text = match[0]
+        if name in ("steps", "flights") and re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", text):
+            text = re.sub(r"[.,]", "", text)  # «8.432» passi sono migliaia, non decimali
+        elif "," in text and "." in text:
+            text = text.replace("." if text.rfind(",") > text.rfind(".") else ",", "").replace(",", ".")
+        else:
+            text = text.replace(",", ".")
+        found.append(float(text))
+    return found
+
+
 class HealthIn(BaseModel):
-    """Misure lette da Apple Salute con Comandi Rapidi. Chi non le ha, non le invia."""
+    """Misure lette da Apple Salute con Comandi Rapidi. Chi non le ha, non le invia o le lascia vuote."""
     model_config = ConfigDict(extra="forbid")
     day: date | None = None
-    sleep_minutes: float | None = Field(default=None, ge=0, le=1440)
-    steps: float | None = Field(default=None, ge=0, le=200000)
-    move_minutes: float | None = Field(default=None, ge=0, le=1440)
-    weight_kg: float | None = Field(default=None, ge=20, le=400)
+    steps: Any = None
+    distance_km: Any = None
+    flights: Any = None
+    heart_rate: Any = None
+    heart_min: Any = None
+    heart_max: Any = None
+    sleep_minutes: Any = None
+    move_minutes: Any = None
+    weight_kg: Any = None
 
 
 @alarm_router.post("/health")
-def import_health(body: HealthIn, row: Morning = Depends(phone), db: Session = Depends(get_db)):
-    values = {name: round(getattr(body, name)) for name in ("sleep_minutes", "steps", "move_minutes") if getattr(body, name) is not None}
-    if body.weight_kg is not None:
-        values["weight_grams"] = round(body.weight_kg * 1000)
-    if not values:
-        raise HTTPException(422, "Nessuna misura ricevuta")
-    day = body.day or now_in(zone_of(row.timezone)).date()
+def import_health(body: HealthIn, row: Morning = Depends(health_phone), db: Session = Depends(get_db)):
+    received, wrong = {}, []
+    for name, (column, factor, low, high, gather, label) in MEASURES.items():
+        try:
+            found = numbers(name, getattr(body, name))
+            if not found:
+                continue
+            value = gather(found) * factor
+            if not low <= value <= high:  # scarta anche NaN e infinito
+                raise ValueError(name)
+            received[column] = (round(value), label)
+        except (ValueError, OverflowError):
+            wrong.append(label)
+    if not received:
+        raise HTTPException(422, "Misure non leggibili: " + ", ".join(wrong) if wrong else "Nessuna misura ricevuta. Controlla i permessi di Salute in Comandi Rapidi.")
+    now = now_in(zone_of(row.timezone))
+    day = body.day or now.date()
     old = db.get(DailyLog, day)
     # Un valore scritto a mano vince sempre su quello importato.
-    empty = (None, 0)
-    values = {name: value for name, value in values.items() if old is None or getattr(old, name) in empty or name in old.imported}
+    values = {column: value for column, (value, _) in received.items()
+              if old is None or getattr(old, column) in (None, 0) or column in old.imported}
     if values:
         upsert(db, DailyLog, {"day": day}, {**values, "imported": sorted({*(old.imported if old else []), *values})})
-    return {"day": day, "saved": sorted(values)}
+    db.execute(update(Morning).where(Morning.id == 1).values(health_at=now.astimezone(timezone.utc)))
+    db.commit()
+    message = "Salvati: " + ", ".join(received[column][1] for column in values) if values else "Nessuna novità: valgono i valori scritti a mano"
+    return {"day": day, "saved": sorted(values), "message": message + (". Non leggibili: " + ", ".join(wrong) if wrong else "") + "."}
 
 
 @alarm_router.post("/alarm")

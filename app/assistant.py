@@ -331,7 +331,7 @@ READ = {
     "list_tasks": (list_tasks, NoArgs, "Attività aperte con punteggio di priorità e motivi."),
     "list_deadlines": (list_deadlines, WindowArgs, "Scadenze future: attività, verifiche, obiettivi, progetti, documenti."),
     "list_goals_and_habits": (list_goals_and_habits, NoArgs, "Obiettivi con avanzamento e costanza delle abitudini."),
-    "wellness": (wellness, WindowArgs, "Sonno (minuti), acqua (bicchieri), passi, movimento, peso (grammi), umore ed energia registrati."),
+    "wellness": (wellness, WindowArgs, "Sonno (minuti), acqua (bicchieri), passi, distanza (metri), piani di scale, battito medio/minimo/massimo, movimento, peso (grammi), umore ed energia registrati."),
     "search_everything": (search_everything, QueryArgs, "Cerca per parole in appunti, progetti, impegni, finanze e altri moduli."),
     "read_note": (read_note, IdArgs, "Testo completo di un appunto trovato con search_everything (gruppo Note)."),
     "search_documents": (search_documents, QueryArgs, "Cerca nel contenuto dei documenti archiviati: polizze, contratti, garanzie, certificati."),

@@ -34,6 +34,11 @@ class DailyLog(Base):
     sleep_quality: Mapped[int | None]
     steps: Mapped[int | None]
     weight_grams: Mapped[int | None]
+    distance_meters: Mapped[int | None]
+    flights: Mapped[int | None]
+    heart_rate: Mapped[int | None]  # media del giorno
+    heart_min: Mapped[int | None]
+    heart_max: Mapped[int | None]
     imported: Mapped[list] = mapped_column(JSON, default=list)  # misure arrivate da Apple Salute
 
 
@@ -55,6 +60,11 @@ class LogPatch(BaseModel):
     sleep_quality: int | None = Field(default=None, ge=1, le=5)
     steps: int | None = Field(default=None, ge=0, le=200000)
     weight_grams: int | None = Field(default=None, ge=20000, le=400000)
+    distance_meters: int | None = Field(default=None, ge=0, le=300000)
+    flights: int | None = Field(default=None, ge=0, le=2000)
+    heart_rate: int | None = Field(default=None, ge=20, le=250)
+    heart_min: int | None = Field(default=None, ge=20, le=250)
+    heart_max: int | None = Field(default=None, ge=20, le=250)
 
 
 class WheelIn(BaseModel):

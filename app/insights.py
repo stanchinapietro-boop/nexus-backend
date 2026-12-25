@@ -17,6 +17,7 @@ from .planner import Placement
 from .projects import Project
 
 router = APIRouter(prefix="/api/insights", tags=["insights"])
+HEALTH = ("distance_meters", "flights", "heart_rate", "heart_min", "heart_max")
 MIN_DAYS = 3  # sotto questa soglia una media sarebbe fuorviante
 
 
@@ -221,7 +222,8 @@ def trends(end: date, days: int = 7, zone: Zone = "Europe/Rome", db: Session = D
         return {"sleep_minutes": average(pick("sleep_minutes")), "sleep_quality": average(pick("sleep_quality")),
                 "water": average([row.water for row in rows if row.water]), "steps": average(pick("steps")),
                 "move_minutes": average([row.move_minutes for row in rows if row.move_minutes]),
-                "weight_grams": average(pick("weight_grams")), "mood": average(pick("mood")), "energy": average(pick("energy")),
+                "weight_grams": average(pick("weight_grams")),
+                **{name: average(pick(name)) for name in HEALTH}, "mood": average(pick("mood")), "energy": average(pick("energy")),
                 "tasks": sum(count for day, count in completed.items() if start <= day <= stop),
                 "workouts": sum(start <= day <= stop for day in trained)}
 
@@ -230,7 +232,7 @@ def trends(end: date, days: int = 7, zone: Zone = "Europe/Rome", db: Session = D
         day = first + timedelta(days=n)
         row = logs.get(day)
         series.append({"day": day, "tasks": completed.get(day, 0), "workout_minutes": trained.get(day, 0),
-                       **{name: getattr(row, name) if row else None for name in ("sleep_minutes", "sleep_quality", "steps", "weight_grams", "mood", "energy")},
+                       **{name: getattr(row, name) if row else None for name in ("sleep_minutes", "sleep_quality", "steps", "weight_grams", "mood", "energy", *HEALTH)},
                        "water": (row.water or None) if row else None, "move_minutes": (row.move_minutes or None) if row else None,
                        "imported": row.imported if row else []})
     return {"first": first, "end": end, "series": series, "current": summary(first, end), "previous": summary(before, first - timedelta(days=1)),

@@ -237,6 +237,38 @@ def test_health_import_never_overwrites_manual_values(client, cron):
     assert client.get(f"/api/daily/{FRIDAY}").json()["log"]["steps"] == 7000
 
 
+def test_health_reads_what_shortcuts_really_sends(client, cron):
+    headers = {"Authorization": "Bearer " + client.post("/api/morning/token/health").json()["token"]}
+    send = lambda **data: client.post("/api/morning/health", headers=headers, json=data)
+    answer = send(steps="8.432", distance_km="5,37 km", flights=["3", 4], heart_rate="70\n80 bpm\n90", heart_min=52.4, heart_max="141")
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["message"].startswith("Salvati: passi, km, piani di scale, battito medio")
+    log = client.get(f"/api/daily/{FRIDAY}").json()["log"]
+    assert [log[k] for k in ("steps", "distance_meters", "flights", "heart_rate", "heart_min", "heart_max")] == [8432, 5370, 7, 80, 52, 141]
+    row = client.get(f"/api/insights/trends?end={FRIDAY}").json()["series"][-1]
+    assert (row["distance_meters"], row["flights"], row["heart_rate"]) == (5370, 7, 80)
+    assert client.get("/api/morning").json()["health_at"]
+
+
+def test_health_ignores_empty_and_unreadable_values(client, cron):
+    headers = {"Authorization": "Bearer " + client.post("/api/morning/token/health").json()["token"]}
+    send = lambda **data: client.post("/api/morning/health", headers=headers, json=data)
+    assert send(steps="", heart_rate=None).status_code == 422
+    answer = send(steps=100, heart_rate=900, flights="molti", distance_km="").json()
+    assert answer["saved"] == ["steps"] and "Non leggibili: piani di scale, battito medio" in answer["message"]
+    assert client.post("/api/morning/health", headers=headers, content='{"steps": NaN}').status_code == 422
+    assert send(user_id=2, steps=3).status_code == 422
+
+
+def test_health_code_is_separate_from_the_alarm(client, cron):
+    alarm = {"Authorization": "Bearer " + client.post("/api/morning/token").json()["token"]}
+    health = {"Authorization": "Bearer " + client.post("/api/morning/token/health").json()["token"]}
+    assert client.post("/api/morning/health", headers=health, json={"steps": 5}).status_code == 200
+    assert client.post("/api/morning/health", headers=alarm, json={"steps": 6}).status_code == 200
+    assert client.post("/api/morning/alarm", headers=health).status_code == 401
+    assert client.post("/api/morning/alarm", headers=alarm).status_code == 200
+
+
 # --- Documenti ---------------------------------------------------------------
 
 POLICY = "Polizza assicurazione auto. Premio annuo 420 euro, massimale 6 milioni.\nLa copertura scade il 14 marzo 2027 alle ore 24."
