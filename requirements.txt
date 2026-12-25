@@ -8,3 +8,4 @@ cryptography>=43
 icalendar>=6,<8
 recurring-ical-events>=3.3
 defusedxml>=0.7.1
+pypdf>=5,<7

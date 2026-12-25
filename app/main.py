@@ -15,6 +15,7 @@ from . import auth
 from . import inbox
 from . import activity, analytics, projects, search, events, graph
 from . import integrations, ticktick
+from . import assistant, automation_engine, daily, documents, insights, morning, storage  # storage registra la sua tabella
 from .db import Base, engine, get_db
 
 
@@ -84,6 +85,15 @@ app.include_router(inbox.router, dependencies=protected)
 
 
 app.include_router(notifications.router, dependencies=protected)
+app.include_router(daily.router, dependencies=protected)
+app.include_router(morning.router, dependencies=protected)
+app.include_router(morning.alarm_router)
+app.include_router(documents.router, dependencies=protected)
+app.include_router(insights.router, dependencies=protected)
+app.include_router(automation_engine.router, dependencies=protected)
+app.include_router(automation_engine.jobs_router)
+# Una risposta del modello dura diversi secondi: non deve tenere bloccata la revisione del workspace.
+app.include_router(assistant.router, dependencies=[Depends(auth.require_auth)])
 
 
 @app.get("/api/health")

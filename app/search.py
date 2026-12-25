@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from . import academic, finance
 from .db import get_db
+from .documents import Document
 from .inbox import InboxItem
 from .life_resources import PersonalGoal, Workout
 from .models import Note
@@ -94,7 +95,11 @@ def sources():
     workouts = source("Allenamenti", Workout, Workout.name, Workout.sport, Workout.day,
                       (Workout.name, Workout.sport, Workout.notes, Workout.description, Workout.place),
                       lambda i, _: f"/health?allenamento={i}")
-    return [projects, events, notes, workouts, personal_goals, tasks, exams, courses, grades, materials, academic_goals, transactions, savings]
+    documents = source("Documenti", Document, Document.title, Document.summary, Document.expires_on,
+                       (Document.title, Document.summary, Document.notes, Document.category, Document.content),
+                       lambda i, _: f"/knowledge?vista=documenti&documento={i}")
+    documents.statement = documents.statement.where(Document.status == "ready")
+    return [documents, projects, events, notes, workouts, personal_goals, tasks, exams, courses, grades, materials, academic_goals, transactions, savings]
 
 
 def select_matches(adapter, words):

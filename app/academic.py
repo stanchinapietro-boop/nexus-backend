@@ -5,7 +5,7 @@ import io
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import Date, DateTime, ForeignKey, String, Integer, Float, Time, Text, select
+from sqlalchemy import Date, DateTime, ForeignKey, String, Integer, Float, Time, Text, event, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .db import Base, get_db
@@ -29,6 +29,13 @@ class StudyTask(Base):
     due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     course_id: Mapped[int | None] = mapped_column(ForeignKey("academic_courses.id"), nullable=True)
     done: Mapped[bool] = mapped_column(default=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+@event.listens_for(StudyTask.done, "set")
+def stamp_completion(task, value, old, initiator):
+    if value is not old and bool(value) != bool(task.completed_at):
+        task.completed_at = datetime.now(timezone.utc) if value else None
 
 
 class Lesson(Base):

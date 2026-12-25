@@ -103,6 +103,22 @@ class GoalMilestone(Base):
     due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     completed: Mapped[bool] = mapped_column(default=False)
 
+class GoalProgress(Base):
+    __tablename__ = "life_goal_progress"
+    goal_id: Mapped[int] = mapped_column(ForeignKey("life_goals.id", ondelete="CASCADE"), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    progress: Mapped[int]
+
+
+def record_progress(db: Session, goal_id: int) -> dict:
+    """Una riga al giorno: l'andamento nasce dalle modifiche reali, non viene ricostruito."""
+    goal = next(g for g in list_goals(db) if g["id"] == goal_id)
+    if goal["progress"] is not None:
+        db.merge(GoalProgress(goal_id=goal_id, day=date.today(), progress=goal["progress"]))
+        db.commit()
+    return goal
+
+
 class GoalIn(BaseModel):
     title: str = Field(min_length=1, max_length=180)
     description: str = Field(default="", max_length=5000)
@@ -192,24 +208,25 @@ def complete_goal(goal_id:int,db:Session=Depends(get_db)):
     row.current_value=0 if row.current_value>=1 else 1
     row.active=row.current_value<1
     db.commit()
-    return next(g for g in list_goals(db) if g["id"]==row.id)
+    return record_progress(db,row.id)
 
 @router.post("/goals",status_code=201)
 def create_goal(data:GoalIn,db:Session=Depends(get_db)):
-    row=PersonalGoal(**data.model_dump());db.add(row);db.commit();db.refresh(row);return next(g for g in list_goals(db) if g["id"]==row.id)
+    row=PersonalGoal(**data.model_dump());db.add(row);db.commit();db.refresh(row);return record_progress(db,row.id)
 
 @router.put("/goals/{goal_id}")
 def update_goal(goal_id:int,data:GoalIn,db:Session=Depends(get_db)):
     row=db.get(PersonalGoal,goal_id)
     if not row:raise HTTPException(404,"Obiettivo non trovato")
     for key,value in data.model_dump().items():setattr(row,key,value)
-    db.commit();return next(g for g in list_goals(db) if g["id"]==row.id)
+    db.commit();return record_progress(db,row.id)
 
 @router.delete("/goals/{goal_id}",status_code=204)
 def delete_goal(goal_id:int,db:Session=Depends(get_db)):
     row=db.get(PersonalGoal,goal_id)
     if not row:raise HTTPException(404,"Obiettivo non trovato")
     db.query(GoalMilestone).filter(GoalMilestone.goal_id==goal_id).delete(synchronize_session=False)
+    db.query(GoalProgress).filter(GoalProgress.goal_id==goal_id).delete(synchronize_session=False)
     db.delete(row);db.commit()
 
 def habit_out(db:Session,row:Habit):
@@ -390,7 +407,11 @@ def create_milestone(goal_id:int,data:MilestoneIn,db:Session=Depends(get_db)):
 def toggle_milestone(milestone_id:int,db:Session=Depends(get_db)):
     row=db.get(GoalMilestone,milestone_id)
     if not row:raise HTTPException(404,"Milestone non trovata")
-    row.completed=not row.completed;db.commit();return {"id":row.id,"completed":row.completed}
+    row.completed=not row.completed;db.commit();record_progress(db,row.goal_id);return {"id":row.id,"completed":row.completed}
+
+@router.get("/goals/{goal_id}/progress")
+def goal_progress(goal_id:int,db:Session=Depends(get_db)):
+    return [{"day":r.day.isoformat(),"progress":r.progress} for r in db.scalars(select(GoalProgress).where(GoalProgress.goal_id==goal_id).order_by(GoalProgress.day))]
 
 @router.delete("/milestones/{milestone_id}",status_code=204)
 def delete_milestone(milestone_id:int,db:Session=Depends(get_db)):
